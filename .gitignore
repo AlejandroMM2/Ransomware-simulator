@@ -1,7 +1,7 @@
 # Fichero de variables de entorno
 .env
 
-# Datos experimentales (guardar en /pfg/backups separadamente)
+# Datos experimentales (guardar en /ruta/elegida separadamente)
 results/raw_*.csv
 results/figura*.png
 
@@ -27,3 +27,16 @@ lab-config/ssh-keys/*_key
 lab-config/ssh-keys/restic_*_key
 !lab-config/ssh-keys/*.pub
 !lab-config/ssh-keys/*.pub.example
+
+
+# Ficheros latex
+tfg_latex/*.aux
+tfg_latex/*.toc
+tfg_latex/*.ac[nr]
+tfg_latex/*.alg
+tfg_latex/*.bbl
+tfg_latex/*.blg
+tfg_latex/*.gl[gos]
+tfg_latex/*.ist
+tfg_latex/*.lo[ft]
+tfg_latex/*.out
