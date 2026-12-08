@@ -1,126 +1,90 @@
-# Guía de arranque paso a paso
+# Guía de arranque del laboratorio
 
-Esta es la secuencia exacta que debes seguir tras copiar todo a `/pfg/pfg_contenedores`. Cada paso tiene su verificación. **No pases al siguiente hasta que el actual esté OK**.
+Procedimiento completo para desplegar el laboratorio desde cero en un equipo Linux con Docker. Cada paso termina con una comprobación; conviene no avanzar al siguiente hasta que la anterior sea correcta.
 
-## Paso 0: preparación del sistema
+El tiempo total es de unos 25–30 minutos la primera vez (la mayor parte, en la construcción de imágenes) y de unos 3 minutos en los arranques posteriores.
+
+---
+
+## 1. Requisitos del sistema
+
+- Linux x86_64 con 4 o más núcleos, 16 GB de RAM y 30 GB de disco libres
+- Docker Engine con Docker Compose v2
 
 ```bash
-# Verificar Docker Compose v2
-docker compose version
-# Debe decir "v2.x.x"
+# Docker Compose v2
+docker compose version            # debe indicar v2.x
 
-# Parámetro del kernel para OpenSearch
+# Parámetro del kernel que necesita OpenSearch (persistente)
 sudo sysctl -w vm.max_map_count=262144
 grep -q "vm.max_map_count" /etc/sysctl.conf || \
     echo "vm.max_map_count=262144" | sudo tee -a /etc/sysctl.conf
 
-# Espacio libre
-df -h /pfg
-# Al menos 30 GB libres
+# Espacio libre en el directorio de trabajo
+df -h .                           # al menos 30 GB libres
 ```
 
-## Paso 1: limpiar estado anterior
-
-⚠️ Esto borra tus volúmenes actuales. Si tienes datos que conservar, sáltatelo.
+## 2. Obtener el proyecto
 
 ```bash
-cd /pfg/pfg_contenedores.OLD 2>/dev/null || cd /pfg/pfg_contenedores
-docker compose down -v 2>/dev/null
-
-# Borrar volúmenes por si quedaron huérfanos
-docker volume ls -q | grep -iE "pfg|wazuh|minio|restic|labprueba" | \
-    xargs -r docker volume rm 2>/dev/null
-
-# Comprobar
-docker volume ls
-docker ps -a
+git clone https://github.com/AlejandroMM2/Ransomware-simulator
+cd Ransomware-simulator
 ```
 
-## Paso 2: colocar el nuevo proyecto
+> **Si ya había una instalación anterior** y se quiere empezar de cero, hay que eliminar sus contenedores y volúmenes desde el directorio de esa instalación:
+> ```bash
+> docker compose down -v
+> ```
+> ⚠️ Esto borra los datos de Wazuh, MinIO y los repositorios de copia del laboratorio.
 
-```bash
-# Si tenías el proyecto en /pfg/pfg_contenedores, muévelo antes:
-mv /pfg/pfg_contenedores /pfg/pfg_contenedores.OLD 2>/dev/null
-
-# Nuevo directorio
-mkdir -p /pfg/pfg_contenedores
-cd /pfg/pfg_contenedores
-
-# Copia aquí todo el zip que te di, o los ficheros individuales
-```
-
-## Paso 3: generar certificados
-
-```bash
-chmod +x generate_certs.sh
-./generate_certs.sh
-```
-
-**Verificación crítica**: al final del output debe aparecer:
-
-- El mismo Issuer en TODOS los certificados
-- El DN del admin exactamente: `subject=CN = admin, OU = Wazuh, O = Wazuh, L = California, C = US`
-- El SAN del indexer con `DNS:wazuh-indexer`
-
-Si alguna verificación falla, PARA AQUÍ. No sigas.
-
-## Paso 4: preparar el .env
+## 3. Variables de entorno
 
 ```bash
 cp .env.example .env
-# Las contraseñas del example son alfanuméricas y funcionan. Si quieres cambiarlas:
-nano .env
 ```
 
-⚠️ Regla dorada: contraseñas SOLO alfanuméricas (letras + números). Sin símbolos.
+Las contraseñas de `.env.example` son credenciales sintéticas de laboratorio y funcionan tal cual. Si se cambian, deben ser **solo alfanuméricas** (letras y números): los símbolos se corrompen al pasar por `sed`, los entrypoints y los ficheros YAML/JSON.
 
-## Paso 5: dar permisos de ejecución a scripts
+## 4. Certificados TLS
 
 ```bash
-chmod +x scripts/*.sh
-chmod +x generate_certs.sh
+chmod +x generate_certs.sh scripts/*.sh
+./generate_certs.sh
 ```
 
-## Paso 6: construir las imágenes
+**Comprobación:** la salida final del script debe mostrar:
+
+- el mismo *Issuer* en todos los certificados;
+- el DN del administrador exactamente igual a `subject=CN = admin, OU = Wazuh, O = Wazuh, L = California, C = US`;
+- el SAN del indexer con `DNS:wazuh-indexer`.
+
+Si alguna de estas comprobaciones falla, el plugin de seguridad del indexer no podrá inicializarse en el paso 6.
+
+## 5. Construir las imágenes
 
 ```bash
 docker compose build
 ```
 
-**Tiempo esperado**: 15-20 minutos la primera vez (baja Wazuh, Kali, Ubuntu, MinIO...).
+Tarda 15–20 minutos la primera vez (descarga las imágenes base de Wazuh, Kali, Ubuntu y MinIO). Si alguna construcción falla, hay que resolverlo antes de continuar.
 
-Si algún build falla, no sigas hasta arreglarlo.
+## 6. Arranque en dos etapas
 
-## Paso 7: arranque en dos etapas
-
-### Etapa A — Solo el indexer
+### Etapa A: indexer e inicialización de seguridad
 
 ```bash
 docker compose up -d wazuh-indexer
-```
 
-Esperar activamente:
-
-```bash
-echo "Esperando indexer healthy..."
-while [ "$(docker inspect -f '{{.State.Health.Status}}' wazuh-indexer 2>/dev/null)" != "healthy" ]; do
-    sleep 5
-    echo -n "."
+echo "Esperando a que el indexer esté healthy..."
+until [ "$(docker inspect -f '{{.State.Health.Status}}' wazuh-indexer 2>/dev/null)" = "healthy" ]; do
+    sleep 5; echo -n "."
 done
-echo " ✓ healthy"
+echo " OK"
 ```
 
-**Verificar el estado del indexer**:
+En este punto es normal que los logs del indexer muestren errores del tipo `no such index [.opendistro_security]`: el índice de seguridad se crea a continuación.
 
-```bash
-docker compose logs --tail 20 wazuh-indexer | grep -iE "error|opendistro" | head -10
-```
-
-Errores como `no such index [.opendistro_security]` son ESPERADOS aquí porque falta el siguiente paso.
-
-### Etapa A.1 — Inicializar security plugin
-
-Esto solo se hace UNA vez por instalación:
+Inicializar el plugin de seguridad (**solo una vez por instalación**):
 
 ```bash
 docker exec wazuh-indexer bash -c '
@@ -135,151 +99,114 @@ docker exec wazuh-indexer bash -c '
 '
 ```
 
-**Debe terminar con**: `Done with success`
+**Comprobación:** debe terminar con `Done with success`. Si devuelve un error de conexión, esperar unos 30 s y repetir.
 
-Si sale `is not an admin user`, el DN del cert admin es incorrecto. Regenera con `generate_certs.sh`.
-
-Si sale error de conexión, espera 30s más y reintenta.
-
-**Verificar índice creado**:
-
-```bash
-docker exec wazuh-manager curl -sk -u admin:WazuhLab2026Pass \
-    "https://wazuh-indexer:9200/_cat/indices?v" 2>/dev/null | \
-    grep opendistro
-# Debe aparecer .opendistro_security
-```
-
-⚠️ Espera, aquí `wazuh-manager` aún no existe. Usa esto en su lugar:
-
-```bash
-# Desde el host, si el puerto 9200 está expuesto:
-# NO está expuesto según el compose, así que usaremos temporalmente el contenedor init de minio
-docker run --rm --network pfg_contenedores_lab-net curlimages/curl:latest \
-    -sk -u admin:WazuhLab2026Pass \
-    "https://wazuh-indexer:9200/_cat/indices?v"
-```
-
-### Etapa B — Arrancar el resto
+### Etapa B: resto del laboratorio
 
 ```bash
 docker compose up -d
 ```
 
-Esperar unos minutos:
+Docker Compose respeta el orden de dependencias: el manager arranca cuando el indexer está *healthy*, y las víctimas, el atacante, el dashboard y `restic-sftp` cuando lo está el manager. MinIO y `minio-init` arrancan en paralelo.
+
+## 7. Configuración posterior al arranque
 
 ```bash
-echo "Esperando manager healthy..."
-while [ "$(docker inspect -f '{{.State.Health.Status}}' wazuh-manager 2>/dev/null)" != "healthy" ]; do
-    sleep 5
-    echo -n "."
-done
-echo " ✓ healthy"
+bash scripts/post_start.sh
 ```
 
-## Paso 8: crear grupos de agentes
+Este script es idempotente (se puede ejecutar varias veces sin efectos adicionales) y:
 
-```bash
-docker exec wazuh-manager /var/ossec/bin/agent_groups -a -g lab-victims -q
-docker exec wazuh-manager /var/ossec/bin/agent_groups -a -g lab-attacker -q
-docker exec wazuh-manager /var/ossec/bin/agent_groups -a -g lab-backup -q
+1. comprueba que el índice de seguridad existe y lo inicializa si falta;
+2. crea los grupos de agentes `lab-victims`, `lab-attacker` y `lab-backup`;
+3. configura el manager para leer los eventos de los escenarios (`runner.jsonl`);
+4. activa la integración con Telegram si `TELEGRAM_BOT_TOKEN` y `TELEGRAM_CHAT_ID` están definidos en `.env` (opcional).
 
-# Verificar
-docker exec wazuh-manager /var/ossec/bin/agent_groups -l
-```
-
-## Paso 9: reiniciar víctimas para registro
-
-Los agentes intentaron registrarse antes de que existieran los grupos, así que los reiniciamos:
+Después, reiniciar los agentes para que se registren en sus grupos:
 
 ```bash
 docker compose restart fileserver workstation attacker restic-sftp
 sleep 30
-
-# Verificar registro
 docker exec wazuh-manager /var/ossec/bin/agent_control -l
 ```
 
-**Esperado**: los 4 agentes como `Active`.
+**Comprobación:** los cuatro agentes deben aparecer como `Active`.
 
-## Paso 10: verificación completa
+## 8. Verificación completa
 
 ```bash
 ./scripts/verify_lab.sh
 ```
 
-Todos los checks deben pasar.
+Todas las comprobaciones deben pasar antes de lanzar ningún escenario.
 
-## Paso 11: acceso al dashboard
+## 9. Acceso al dashboard
 
-Abre en el navegador:
-
-```
-https://localhost
-```
-
+- URL: `https://localhost` (solo accesible desde el propio equipo; el certificado es de la CA del laboratorio, por lo que el navegador mostrará un aviso)
 - Usuario: `admin`
-- Password: `WazuhLab2026Pass` (o la que hayas puesto en `.env`)
+- Contraseña: el valor de `INDEXER_PASSWORD` en `.env`
 
-## Solución rápida de problemas
+---
 
-### El indexer no llega a healthy
+## Resolución de problemas
+
+### El indexer no llega a *healthy*
 
 ```bash
 docker compose logs --tail 100 wazuh-indexer
 ```
 
-Busca `bootstrap check failure`, `max_map_count`, errores de certificados.
+Las causas habituales son `bootstrap check failure` o `max_map_count` (revisar el paso 1) y errores de certificados (revisar el paso 4).
 
-### `securityadmin.sh` falla con "is not an admin user"
+### `securityadmin.sh` falla con «is not an admin user»
 
-El DN del cert admin no coincide con el esperado. Regenera:
+El DN del certificado de administrador no coincide con el que espera la imagen. Hay que regenerar los certificados y empezar desde un indexer vacío:
 
 ```bash
 ./generate_certs.sh
-docker compose down
-docker volume rm pfg_contenedores_wazuh-indexer-data
+docker compose down -v          # ⚠️ borra los volúmenes del laboratorio
 docker compose up -d wazuh-indexer
-# Reintentar securityadmin.sh
+# repetir la etapa A del paso 6
 ```
 
-### Filebeat no conecta (Unauthorized)
+### Filebeat no conecta con el indexer (*Unauthorized*)
 
-Verifica que la contraseña que Filebeat envía coincide con la del indexer:
+La contraseña que envía Filebeat no coincide con la del usuario `admin` del indexer:
 
 ```bash
-# La que envía Filebeat
+# Contraseña configurada en Filebeat
 docker exec wazuh-manager grep "^  password" /etc/filebeat/filebeat.yml
 
-# La que espera el indexer (por defecto = el hash del internal_users.yml)
-# Prueba directa:
-docker exec wazuh-manager curl -sk -u "admin:WazuhLab2026Pass" \
+# Prueba directa contra el indexer con la contraseña de .env
+docker exec wazuh-manager curl -sk -u "admin:<INDEXER_PASSWORD>" \
     https://wazuh-indexer:9200/_cluster/health
 ```
 
-Si la contraseña que espera el indexer es diferente, cambia la de Filebeat con:
+Si no coinciden, hay que ajustar la de Filebeat al valor de `INDEXER_PASSWORD` y reiniciar el servicio:
 
 ```bash
-docker exec wazuh-manager sed -i "s|^  password:.*|  password: 'admin'|" /etc/filebeat/filebeat.yml
+docker exec wazuh-manager sed -i "s|^  password:.*|  password: '<INDEXER_PASSWORD>'|" /etc/filebeat/filebeat.yml
 docker exec wazuh-manager service filebeat restart
 ```
 
-### Los agentes aparecen como Disconnected
+### Un agente aparece como *Disconnected*
 
 ```bash
 docker exec fileserver tail -30 /var/ossec/logs/ossec.log
 ```
 
-Habitual: manager no accesible, esperar más tiempo.
+Normalmente el manager todavía no estaba disponible cuando arrancó el agente. Esperar un minuto o reiniciar ese contenedor.
 
-## Backup del estado limpio
+---
 
-Cuando `verify_lab.sh` pase todos los checks, guarda un backup:
+## Copia de la configuración validada
+
+Cuando `verify_lab.sh` pase todas las comprobaciones, conviene guardar la configuración que ha funcionado:
 
 ```bash
-mkdir -p /pfg/backups
-tar czf /pfg/backups/setup_ok_$(date +%Y%m%d_%H%M%S).tar.gz \
+mkdir -p backups
+tar czf backups/setup_ok_$(date +%Y%m%d_%H%M%S).tar.gz \
     docker-compose.yml .env certs/ lab-config/ scripts/ generate_certs.sh
 ```
 
-Si algo se rompe, tienes de dónde recuperar la configuración exacta que funcionó.
+`backups/`, `.env` y `certs/` contienen material local y **no deben subirse al repositorio**.
