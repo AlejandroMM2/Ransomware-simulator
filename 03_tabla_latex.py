@@ -171,7 +171,7 @@ def imprimir_tabla_consola(cells):
 def main():
     parser = argparse.ArgumentParser(
         description='Genera tabla LaTeX y CSV resumen del experimento PFG')
-    parser.add_argument('--csv', default='results/raw_20260724_174113.csv',
+    parser.add_argument('--csv', default='results/raw_experimento.csv',
                         help='Ruta al CSV de resultados')
     parser.add_argument('--outdir', default='results',
                         help='Directorio de salida')
