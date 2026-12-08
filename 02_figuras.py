@@ -283,7 +283,7 @@ def figura4_mttr_scatter(cells, outdir, dpi):
 
 def main():
     parser = argparse.ArgumentParser(description='Genera figuras del experimento PFG')
-    parser.add_argument('--csv', default='results/raw_20260724_174113.csv',
+    parser.add_argument('--csv', default='results/raw_experimento.csv',
                         help='Ruta al CSV de resultados')
     parser.add_argument('--outdir', default='results',
                         help='Directorio de salida para las figuras')
