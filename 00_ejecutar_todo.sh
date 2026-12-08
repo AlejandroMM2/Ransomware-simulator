@@ -10,7 +10,7 @@
 set -uo pipefail
 
 # ─── Argumentos ───────────────────────────────────────────────────────────────
-CSV="results/raw_20260724_174113.csv"
+CSV="results/raw_experimento.csv"
 OUTDIR="results"
 DPI=150
 
