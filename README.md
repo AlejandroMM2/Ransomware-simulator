@@ -1,196 +1,116 @@
-# PFG Laboratorio
+# Ransomware-simulator
 
-Construcción del laboratorio con orden de arranque garantizado, sin los problemas anteriores.
+**Evaluación de estrategias de backup ante ransomware**: un laboratorio reproducible en contenedores con el SIEM Wazuh y copias inmutables (S3 Object Lock).
 
-## Filosofía de este diseño
+Trabajo Fin de Grado · Grado en Ingeniería Informática · UNED
+Autor: Alejandro Martínez Martínez · Tutor: Antonio Robles Gómez · Diciembre de 2026
+Memoria completa: [`tfg_latex/main.pdf`](tfg_latex/main.pdf)
 
-**Principios que sigo aquí:**
+---
 
-1. **Cada servicio empieza cuando su dependencia está *sana*, no solo *arrancada*.** Uso healthchecks reales, no `depends_on` simple.
-2. **Todas las contraseñas alfanuméricas simples.** Sin `!`, `$`, `#`, `:`, `'` o comillas. Esto evita que sed, awk o entrypoints las corrompan.
-3. **Certificados generados con OpenSSL, no con el script de Wazuh.** Cadena única, DN admin que la imagen de Wazuh ya acepta por defecto.
-4. **Sin chrony en los contenedores.** El host provee la hora, los contenedores la heredan.
-5. **Entrypoints tolerantes a fallos parciales.** Si un servicio ya está arriba, no aborta; usa `|| true`.
-6. **Bind mounts sobre ficheros clave** que la imagen Wazuh podría reescribir en el arranque (filebeat.yml, opensearch_dashboards.yml). Así los cambios sobreviven.
+## Qué es
 
-## Orden de arranque garantizado
+Un laboratorio de 9 contenedores Docker que simula una infraestructura empresarial mínima (servidor de ficheros, workstation, atacante, dos destinos de copia y el SIEM Wazuh). Con él se comparan, de forma automatizada, tres estrategias de copia de seguridad frente a cuatro técnicas de MITRE ATT&CK:
 
-```
-FASE 1 (0-90s):    wazuh-indexer         → healthy (puerto 9200)
-FASE 2 (90-180s):  wazuh-manager         → healthy (puertos 1514, 55000)
-FASE 3 (180s+):    wazuh-dashboard, fileserver, workstation, attacker, restic-sftp
-FASE 4 (paralelo): minio → healthy → minio-init crea buckets y usuarios
-```
+| Estrategia | Descripción |
+|---|---|
+| **A** | Sin copia (control) |
+| **B** | Restic sobre SFTP (copia convencional; la credencial de backup puede borrar) |
+| **C** | Restic sobre MinIO con Object Lock COMPLIANCE (30 días) y una credencial sin permiso de borrado (IAM Deny) |
 
-## Cómo usar este paquete
+| Escenario | Técnica |
+|---|---|
+| E1 · Cifrado masivo | T1486 |
+| E2 · Destrucción de copias | T1490 |
+| E3 · Movimiento lateral por SSH | T1021.004 |
+| E4 · Exfiltración | T1041 |
 
-### Paso 1: preparar el sistema
+Diseño factorial **4 × 3 × 20 = 240 ejecuciones**, en orden aleatorio con semilla fija (42).
+
+## Resultados principales
+
+- **Disponibilidad (H3):** ante la destrucción de copias (E2), B recupera **0/20** y C **20/20** (test exacto de Fisher, p < 0,001). En E2, el borrado lo rechaza la política IAM de mínimo privilegio; Object Lock protege además las versiones ya escritas.
+- **Velocidad (H1):** el tiempo de restauración puro es de 1,34 s en C frente a 2,22 s en B (−39 %, δ de Cliff = 1,0). La ventaja se debe al protocolo (S3 frente a SFTP), no a Object Lock. El MTTR extremo a extremo no separa las estrategias.
+- **Detección (H2):** las medianas de T_detect van de 0,4 a 11,2 s en las 12 celdas, muy por debajo del umbral de 60 s.
+
+El detalle completo está en [`results/estadisticas.txt`](results/estadisticas.txt) y en el capítulo 5 de la memoria.
+
+## ⚠️ Uso responsable
+
+Este repositorio contiene un **simulador de ransomware con fines académicos y defensivos**:
+
+- `simulators/encryptor.py` solo actúa sobre rutas de una lista blanca (`/opt/labprueba`, `/home/lab/labprueba`, `/tmp/labprueba`) y aborta con cualquier otra.
+- Usa una **clave fija de laboratorio** y marca los ficheros, de modo que siempre se pueden descifrar (`--action decrypt`).
+- No tiene propagación, persistencia ni técnicas de evasión.
+- Las credenciales del repositorio (`.env.example` y scripts) son **sintéticas y solo para el laboratorio**.
+
+Ejecútalo únicamente dentro del laboratorio aislado.
+
+## Requisitos
+
+- Linux x86_64 con 4 o más núcleos, **16 GB de RAM** (el stack consume unos 6 GB en reposo) y **30 GB** libres
+- Docker Engine con Docker Compose v2
+- `vm.max_map_count ≥ 262144` (requisito de OpenSearch)
+- Python 3 con `scipy`, `numpy`, `pandas` y `matplotlib` (solo para el análisis)
+
+## Puesta en marcha
 
 ```bash
-# Espacio libre suficiente
-df -h /pfg   # al menos 30 GB libres
+git clone https://github.com/AlejandroMM2/Ransomware-simulator
+cd Ransomware-simulator
 
-# Docker moderno con Compose v2
-docker compose version
-# Debe decir v2.x
-
-# vm.max_map_count para OpenSearch
 sudo sysctl -w vm.max_map_count=262144
-echo "vm.max_map_count=262144" | sudo tee -a /etc/sysctl.conf
-```
-
-### Paso 2: colocar el paquete
-
-```bash
-# Reemplaza tu directorio de proyecto
-mv /pfg/pfg_contenedores /pfg/pfg_contenedores.OLD
-mkdir /pfg/pfg_contenedores
-cd /pfg/pfg_contenedores
-
-# Copia todo lo del zip aquí
-```
-
-### Paso 3: limpiar estado anterior
-
-```bash
-# Para el laboratorio antiguo si sigue vivo
-cd /pfg/pfg_contenedores.OLD
-docker compose down 2>/dev/null
-
-# Borrar volúmenes antiguos (contienen configuraciones rotas)
-docker volume ls -q | grep -iE "pfg|wazuh|minio|restic|labprueba" | \
-    xargs -r docker volume rm 2>/dev/null
-
-# Verificar limpio
-docker volume ls
-docker ps -a
-```
-
-### Paso 4: generar certificados
-
-```bash
-cd /pfg/pfg_contenedores
-chmod +x generate_certs.sh
-./generate_certs.sh
-```
-
-Verifica que los tres certificados de servicio tienen el mismo Issuer.
-
-### Paso 5: preparar el .env
-
-```bash
 cp .env.example .env
-# El .env.example ya tiene contraseñas válidas alfanuméricas.
-# Si quieres cambiarlas, hazlo antes de arrancar:
-nano .env
-```
+./generate_certs.sh
+docker compose build                 # 15-20 min la primera vez
 
-### Paso 6: construir imágenes
-
-```bash
-docker compose build
-```
-
-Debe terminar sin errores. Tarda 15-20 minutos la primera vez.
-
-### Paso 7: arranque en dos etapas
-
-**Etapa A**: solo el indexer, y ejecutar securityadmin una vez.
-
-```bash
+# Etapa A: indexer + inicialización del plugin de seguridad (una sola vez)
 docker compose up -d wazuh-indexer
+# (esperar a que esté healthy y ejecutar securityadmin.sh: ver el anexo C de la memoria)
 
-# Esperar activamente a que esté sano
-echo "Esperando al indexer..."
-while [ "$(docker inspect -f '{{.State.Health.Status}}' wazuh-indexer 2>/dev/null)" != "healthy" ]; do
-    sleep 5
-    echo -n "."
-done
-echo " healthy"
-
-# Inicializar plugin de seguridad
-docker exec wazuh-indexer bash -c '
-    export OPENSEARCH_JAVA_HOME=/usr/share/wazuh-indexer/jdk
-    bash /usr/share/wazuh-indexer/plugins/opensearch-security/tools/securityadmin.sh \
-        -cd /usr/share/wazuh-indexer/opensearch-security/ \
-        -nhnv \
-        -cacert /usr/share/wazuh-indexer/certs/root-ca.pem \
-        -cert /usr/share/wazuh-indexer/certs/admin.pem \
-        -key /usr/share/wazuh-indexer/certs/admin-key.pem \
-        -h localhost -p 9200 -icl
-'
-```
-
-Debe terminar con `Done with success`.
-
-**Etapa B**: arrancar el resto.
-
-```bash
+# Etapa B: resto del stack
 docker compose up -d
+bash scripts/post_start.sh
+bash scripts/verify_lab.sh           # todos los checks deben pasar
 ```
 
-Espera 3-5 minutos.
+El arranque completo tarda unos 3 minutos. La guía detallada, incluido el comando de `securityadmin.sh`, está en el **anexo C de la memoria**.
 
-### Paso 8: verificar
+## Reproducir el experimento y el análisis
 
 ```bash
-chmod +x scripts/verify_lab.sh
-./scripts/verify_lab.sh
+# Campaña completa (~5,5 h). Genera results/raw_<fecha_hora>.csv
+python3 experiment_runner.py
+python3 experiment_runner.py --dry-run                     # solo muestra el plan
+python3 experiment_runner.py --scenario E2 --strategy C --reps 1
+
+# Análisis estadístico, figuras y tabla LaTeX a partir de los datos publicados
+bash 00_ejecutar_todo.sh --csv datos/raw_experimento.csv
 ```
 
-Todos los checks deben pasar.
-
-### Paso 9: crear grupos de agentes y esperar a que se registren
-
-```bash
-docker exec wazuh-manager /var/ossec/bin/agent_groups -a -g lab-victims -q
-docker exec wazuh-manager /var/ossec/bin/agent_groups -a -g lab-attacker -q
-docker exec wazuh-manager /var/ossec/bin/agent_groups -a -g lab-backup -q
-
-# Reiniciar las víctimas para que se registren en el grupo correcto
-docker compose restart fileserver workstation attacker restic-sftp
-
-sleep 30
-
-# Ver estado de agentes
-docker exec wazuh-manager /var/ossec/bin/agent_control -l
-```
-
-Los 4 agentes deben aparecer como `Active`.
-
-## Si algo falla
-
-Cada fase tiene su comando de verificación. Si el flujo se atasca en la fase X, mira específicamente esa. Los mensajes anteriores del chat cubren la mayoría de errores comunes con soluciones concretas.
-
-## Estructura del paquete
+## Estructura
 
 ```
-pfg_contenedores/
-├── README.md                          ← este fichero
-├── docker-compose.yml
-├── .env.example
-├── generate_certs.sh                  ← genera toda la PKI con OpenSSL
-├── dockerfiles/
-│   ├── fileserver.Dockerfile
-│   ├── workstation.Dockerfile
-│   ├── attacker.Dockerfile
-│   └── restic-sftp.Dockerfile
-├── scripts/
-│   ├── verify_lab.sh                  ← script de verificación
-│   ├── fileserver-entrypoint.sh
-│   ├── workstation-entrypoint.sh
-│   ├── attacker-entrypoint.sh
-│   ├── restic-sftp-entrypoint.sh
-│   ├── init_minio.sh
-│   └── generate_test_files.sh
+├── docker-compose.yml          # definición de los 9 contenedores
+├── experiment_runner.py        # orquestador de las 240 ejecuciones
+├── 00_ejecutar_todo.sh         # análisis: 01_estadística → 02_figuras → 03_tabla LaTeX
+├── datos/raw_experimento.csv   # datos del experimento (240 filas)
+├── results/                    # estadísticas y tabla de resultados
+├── dockerfiles/                # imágenes de fileserver, workstation, attacker y restic-sftp
 ├── lab-config/
-│   ├── wazuh/
-│   │   ├── local_rules.xml
-│   │   └── audit-rules-victim.rules
-│   ├── minio/
-│   │   ├── restic-c-policy.json
-│   │   └── restic-b-policy.json
-│   └── ssh-keys/                      ← aquí van las claves cuando las generes
-└── simulators/
-    └── scenarios/                     ← e1, e2, e3, e4 (ya tienes)
+│   ├── minio/                  # políticas IAM (restic-c sin permiso de borrado)
+│   ├── wazuh/                  # 11 reglas propias, configuración de agentes, integración Telegram
+│   └── ssh-keys/               # solo claves públicas
+├── scripts/
+│   ├── reset_lab.sh            # reset y creación verificada de la copia
+│   ├── playbooks/              # recuperación A / B / C con verificación SHA-256
+│   └── ...                     # entrypoints, post_start, verify_lab
+├── simulators/
+│   ├── encryptor.py            # cifrador sintético (lista blanca de rutas)
+│   └── scenarios/              # e1_local, e2_destroy, e3_lateral, e4_exfil
+└── tfg_latex/                  # fuentes y PDF de la memoria
 ```
+
+## Licencia
+
+MIT. Consulta [LICENSE](LICENSE).
