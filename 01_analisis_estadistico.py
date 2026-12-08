@@ -317,7 +317,7 @@ H2 - deteccion (ver tabla T_detect): el SIEM alerta en segundos.
 
 def main():
     parser = argparse.ArgumentParser(description='Análisis estadístico PFG ransomware')
-    parser.add_argument('--csv', default='results/raw_20260724_174113.csv',
+    parser.add_argument('--csv', default='results/raw_experimento.csv',
                         help='Ruta al CSV de resultados')
     parser.add_argument('--output', default=None,
                         help='Fichero de salida (por defecto: stdout)')
