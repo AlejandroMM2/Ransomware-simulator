@@ -52,9 +52,6 @@ chmod +x generate_certs.sh scripts/*.sh
 ./generate_certs.sh
 ```
 
-## 4b. Generar las claves SSH del laboratorio (las privadas no se versionan)
-```bash scripts/generate_ssh_keys.sh```
-
 **Comprobación:** la salida final del script debe mostrar:
 
 - el mismo *Issuer* en todos los certificados;
@@ -62,6 +59,11 @@ chmod +x generate_certs.sh scripts/*.sh
 - el SAN del indexer con `DNS:wazuh-indexer`.
 
 Si alguna de estas comprobaciones falla, el plugin de seguridad del indexer no podrá inicializarse en el paso 6.
+
+## 4b. Generar las claves SSH del laboratorio (las privadas no se versionan)
+```bash
+bash scripts/generate_ssh_keys.sh
+```
 
 ## 5. Construir las imágenes
 
