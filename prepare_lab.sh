@@ -84,6 +84,7 @@ if [[ -f .env.example && ! -f .env ]]; then
   echo "    .env creado a partir de .env.example — revisa/edita las contraseñas antes de arrancar."
 fi
 sudo -u "$REAL_USER" chmod +x generate_certs.sh 2>/dev/null || true
+sudo -u "$REAL_USER" bash scripts/generate_ssh_keys.sh
  
 echo
 echo "==> Preparación completada."
