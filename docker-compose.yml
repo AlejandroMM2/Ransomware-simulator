@@ -143,6 +143,8 @@ services:
       - INDEXER_USERNAME=admin
       - INDEXER_PASSWORD=${INDEXER_PASSWORD}
       - WAZUH_API_URL=https://wazuh-manager
+      - API_USERNAME=wazuh-wui
+      - API_PASSWORD=${API_PASSWORD}
       - DASHBOARD_USERNAME=kibanaserver
       - DASHBOARD_PASSWORD=${DASHBOARD_PASSWORD}
     volumes:
