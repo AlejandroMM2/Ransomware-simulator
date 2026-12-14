@@ -71,6 +71,11 @@ done
 # 100212/100213/100240. Se anade solo si falta, asi el script sigue siendo idempotente.
 echo ""
 echo "▶ 3b: Configurando la lectura de runner.jsonl en el manager..."
+
+# El fichero debe existir antes de que el logcollector lo abra;
+# si no existe al arrancar el manager, Wazuh deja de vigilarlo.
+docker exec attacker bash -c 'mkdir -p /var/log/lab && touch /var/log/lab/runner.jsonl'
+
 if docker exec wazuh-manager grep -q "/wazuh-logs/minio/runner.jsonl" /var/ossec/etc/ossec.conf 2>/dev/null; then
     echo "  ✓ runner.jsonl ya configurado"
 else
@@ -83,10 +88,13 @@ else
   </localfile>
 </ossec_config>
 EOF'
-    docker exec wazuh-manager /var/ossec/bin/wazuh-control restart >/dev/null 2>&1
-    echo "  → Anadido y manager reiniciado"
-    sleep 15
+    echo "  → Añadido a ossec.conf"
 fi
+
+# Reinicio siempre: así el logcollector abre runner.jsonl ahora que ya existe
+docker exec wazuh-manager /var/ossec/bin/wazuh-control restart >/dev/null 2>&1
+echo "  → Manager reiniciado (logcollector vigilando runner.jsonl)"
+sleep 15
 
 # ─── 3c. Integracion opcional de Telegram (notificaciones en tiempo real) ───
 # Solo se despliega si TELEGRAM_BOT_TOKEN y TELEGRAM_CHAT_ID estan definidos en
